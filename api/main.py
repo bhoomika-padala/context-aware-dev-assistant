@@ -1,10 +1,6 @@
-from pathlib import Path
-
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-import config
-from agent import tools
 from memory import database as memory_database
 from memory import links
 from memory import retrieval
@@ -39,45 +35,10 @@ def _serialize_memory(row):
     return item
 
 
-def _resolve_workspace_file(path: str) -> tuple[Path, str]:
-    if not path or not path.strip():
-        raise HTTPException(status_code=403, detail="Invalid workspace path")
-    root = Path(config.WORKSPACE_DIR).resolve()
-    requested = Path(path)
-    candidate = requested if requested.is_absolute() else root / requested
-    try:
-        resolved = candidate.resolve(strict=False)
-        rel = resolved.relative_to(root)
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=403,
-            detail="Path must remain inside workspace",
-        ) from exc
-    if not resolved.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    return resolved, rel.as_posix()
-
-
 @router.get("/health")
 @router.get("/api/health")
 def health():
     return {"status": "ok"}
-
-
-@router.get("/api/files")
-def list_workspace_files():
-    listing = tools.list_files(config.WORKSPACE_DIR)
-    files = [] if listing == "(no files)" else listing.splitlines()
-    return {"files": files}
-
-
-@router.get("/api/files/content")
-def read_workspace_file(path: str = Query(min_length=1)):
-    resolved, rel = _resolve_workspace_file(path)
-    return {
-        "path": rel,
-        "content": resolved.read_text(encoding="utf-8", errors="replace"),
-    }
 
 
 @router.post("/context")

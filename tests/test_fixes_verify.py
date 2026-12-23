@@ -183,6 +183,8 @@ def test_api_execution_filters_noop_updates(tmp_path, monkeypatch):
 
     monkeypatch.setattr(loop, "run_task", fake_run_task)
     monkeypatch.setattr(retrieval, "preload", lambda: None)
+    import workspace as ws
+    ws.manager.open(str(config.WORKSPACE_DIR))
 
     with TestClient(main.app) as client:
         resp = client.post("/api/execute", json={"task": "Verify noop filtering"})

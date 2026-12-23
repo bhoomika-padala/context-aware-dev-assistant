@@ -12,6 +12,7 @@ import config
 import db as task_db
 import llm
 import main
+import workspace as ws
 from agent import loop
 from memory import database as memory_db
 from memory import retrieval
@@ -22,6 +23,7 @@ def task_run_database(tmp_path, monkeypatch):
     path = tmp_path / "task-runs.db"
     monkeypatch.setattr(task_db, "DATABASE_PATH", path)
     task_db.initialize_database()
+    ws.manager.open(str(config.WORKSPACE_DIR))
     return path
 
 

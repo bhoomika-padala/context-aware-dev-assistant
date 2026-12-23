@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 import config
 import db
+import workspace as ws
 from agent import loop
 
 
@@ -23,8 +24,11 @@ class ExecuteRequest(BaseModel):
 
 
 @router.get("/api/runs")
-def get_recent_runs(limit: int = Query(default=20, ge=1, le=100)):
-    return {"runs": db.list_task_runs(limit=limit)}
+def get_recent_runs(
+    limit: int = Query(default=20, ge=1, le=100),
+    project_id: str | None = Query(default=None),
+):
+    return {"runs": db.list_task_runs(limit=limit, project_id=project_id)}
 
 
 @router.post("/api/execute")
@@ -35,6 +39,16 @@ async def execute_task(payload: ExecuteRequest, response: Response):
             status_code=422,
             detail="Task must not be blank",
         )
+
+    try:
+        active_ws = ws.manager.require()
+    except ws.WorkspaceNotOpenError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # Snapshot the workspace and project_id for the entire run so switching
+    # folders mid-task cannot redirect tools or memory writes.
+    snapshot_path = active_ws["path"]
+    snapshot_project_id = active_ws["project_id"]
 
     if not _task_lock.acquire(blocking=False):
         raise HTTPException(
@@ -49,10 +63,10 @@ async def execute_task(payload: ExecuteRequest, response: Response):
         try:
             result = await run_in_threadpool(
                 loop.run_task,
-                config.PROJECT_ROOT.name,
+                snapshot_project_id,
                 task,
                 use_memory=payload.use_memory,
-                workspace=config.WORKSPACE_DIR,
+                workspace=snapshot_path,
                 task_id=task_id,
             )
         except Exception as exc:
@@ -73,6 +87,7 @@ async def execute_task(payload: ExecuteRequest, response: Response):
                 task_id=task_id,
                 retrieval_details=[],
                 timings_ms=failed_timings,
+                project_id=snapshot_project_id,
             )
             response.headers["X-Run-ID"] = run_id
             raise HTTPException(
@@ -170,11 +185,13 @@ async def execute_task(payload: ExecuteRequest, response: Response):
             task_id=task_id,
             retrieval_details=retrieval_details,
             timings_ms=timings_ms,
+            project_id=snapshot_project_id,
         )
         response.headers["X-Run-ID"] = run_id
         return {
             "run_id": run_id,
             "task_id": task_id,
+            "project_id": snapshot_project_id,
             "status": "completed",
             "final_answer": result["answer"],
             "step_count": result["steps"],

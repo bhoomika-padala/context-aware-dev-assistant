@@ -6,15 +6,9 @@ import sys
 from pathlib import Path
 
 import config
+import workspace as ws
 
-SKIP = {
-    "__pycache__",
-    ".pytest_cache",
-    ".git",
-    ".venv",
-    ".mypy_cache",
-    ".ruff_cache",
-}
+SKIP = ws.SKIP_DIRS
 
 TOOLS = [
     {
@@ -87,13 +81,7 @@ TOOLS = [
 
 
 def _safe(root, rel):
-    root = Path(root).resolve()
-    p = (root / rel).resolve()
-
-    if p != root and root not in p.parents:
-        raise ValueError("path is outside the workspace")
-
-    return p
+    return ws.resolve_safe_path(root, rel, allow_root=True, check_blocked=True)
 
 
 def _clip(text):
@@ -106,61 +94,85 @@ def list_files(root):
     root = Path(root).resolve()
     found = []
 
-    for dirpath, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP]
+    for dirpath, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if d not in SKIP and d.lower() != ".git"]
 
         for filename in files:
-            if (
-                filename == ".env"
-                or filename.startswith(".env.")
-                or filename.endswith((".db", ".sqlite", ".sqlite3", ".bak"))
-            ):
+            if ws.is_blocked_name(filename):
                 continue
 
-            found.append(
-                (Path(dirpath) / filename).relative_to(root).as_posix()
-            )
+            file_path = Path(dirpath) / filename
+            try:
+                resolved = file_path.resolve(strict=True)
+                resolved.relative_to(root)
+                if any(ws.is_blocked_name(p) or p.lower() == ".git" for p in resolved.relative_to(root).parts):
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+
+            found.append(file_path.relative_to(root).as_posix())
 
     return "\n".join(sorted(found)) or "(no files)"
 
 
 def read_file(root, path):
-    p = _safe(root, path)
+    p = ws.resolve_safe_path(root, path, allow_root=False, check_blocked=True)
 
     if not p.is_file():
         raise ValueError(f"no such file: {path}")
 
-    return _clip(p.read_text(encoding="utf-8", errors="replace"))
+    if p.stat().st_size > ws.MAX_FILE_BYTES:
+        raise ValueError(f"file exceeds {ws.MAX_FILE_BYTES} byte limit")
+
+    with open(p, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        return _clip(fh.read())
 
 
 def edit_file(root, path, old_text, new_text):
-    p = _safe(root, path)
+    p = ws.resolve_safe_path(root, path, allow_root=False, check_blocked=True)
 
     if old_text == "":
-        if p.exists():
+        if p.exists() or p.is_symlink():
             raise ValueError("file exists; give the old_text you want to replace")
 
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(new_text, encoding="utf-8")
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(new_text)
         return f"created {path}"
 
     if not p.is_file():
         raise ValueError(f"no such file: {path}")
 
-    content = p.read_text(encoding="utf-8")
-    n = content.count(old_text)
+    with open(p, "r", encoding="utf-8", newline="") as fh:
+        content = fh.read()
 
-    if n == 0:
+    n = content.count(old_text)
+    if n == 1:
+        updated = content.replace(old_text, new_text, 1)
+    elif n == 0 and "\r\n" in content and "\r\n" not in old_text and "\n" in old_text:
+        old_crlf = old_text.replace("\n", "\r\n")
+        n_crlf = content.count(old_crlf)
+        if n_crlf == 0:
+            raise ValueError(
+                "old_text not found; read the file and copy the text exactly"
+            )
+        if n_crlf > 1:
+            raise ValueError(
+                f"old_text matches {n_crlf} places; include more surrounding lines"
+            )
+        new_crlf = new_text.replace("\r\n", "\n").replace("\n", "\r\n")
+        updated = content.replace(old_crlf, new_crlf, 1)
+    elif n == 0:
         raise ValueError(
             "old_text not found; read the file and copy the text exactly"
         )
-
-    if n > 1:
+    else:
         raise ValueError(
             f"old_text matches {n} places; include more surrounding lines"
         )
 
-    p.write_text(content.replace(old_text, new_text, 1), encoding="utf-8")
+    with open(p, "w", encoding="utf-8", newline="") as fh:
+        fh.write(updated)
     return f"edited {path}"
 
 
@@ -180,10 +192,7 @@ def run_tests(root, target=""):
     if target:
         cmd.append(str(_safe(root, target)))
 
-    env = {
-        **os.environ,
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
+    env = ws.sanitize_subprocess_env()
 
     try:
         p = subprocess.run(
@@ -208,11 +217,14 @@ def search_files(root, query):
     hits = []
 
     for rel in list_files(root).splitlines():
-        if rel.endswith((".png", ".jpg", ".zip", ".pyc")):
+        if rel == "(no files)" or rel.endswith((".png", ".jpg", ".zip", ".pyc")):
             continue
         try:
-            text = (root / rel).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            p = ws.resolve_safe_path(root, rel, allow_root=False, check_blocked=True)
+            if p.stat().st_size > ws.MAX_FILE_BYTES:
+                continue
+            text = p.read_text(encoding="utf-8")
+        except (PermissionError, UnicodeDecodeError, OSError, ValueError):
             continue
         for i, line in enumerate(text.splitlines(), 1):
             if q in line.lower():
