@@ -110,6 +110,32 @@ function TestResults({ results }) {
   );
 }
 
+const TIMING_FIELDS = [
+  { key: "retrieval_ms", label: "Retrieval" },
+  { key: "agent_ms", label: "Agent" },
+  { key: "memory_write_ms", label: "Memory write" },
+  { key: "total_ms", label: "Total" },
+];
+
+function TimingChips({ timings }) {
+  if (!timings || typeof timings !== "object") return null;
+  const items = TIMING_FIELDS.filter(
+    ({ key }) => typeof timings[key] === "number" && Number.isFinite(timings[key]),
+  );
+  if (items.length === 0) return null;
+
+  return (
+    <div className="timing-chips" aria-label="Execution timings">
+      {items.map(({ key, label }) => (
+        <span key={key} className={`timing-chip${key === "total_ms" ? " is-total" : ""}`}>
+          <span className="timing-label">{label}</span>
+          <code className="timing-value">{timings[key].toFixed(2)} ms</code>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export default function ExecutionResults({
   state,
   executionTrace,
@@ -117,6 +143,7 @@ export default function ExecutionResults({
   summaryReport,
   finalAnswer,
   runId,
+  timingsMs,
   memoryError,
   error,
 }) {
@@ -208,6 +235,7 @@ export default function ExecutionResults({
             Run ID: <code>{runId}</code>
           </p>
         )}
+        <TimingChips timings={timingsMs} />
       </section>
 
       <TestResults results={testResults} />

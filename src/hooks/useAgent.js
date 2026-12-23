@@ -8,6 +8,7 @@ const initialResult = {
   summaryReport: "",
   finalAnswer: "",
   runId: null,
+  timingsMs: null,
   memoryError: null,
 };
 
@@ -37,6 +38,10 @@ export function useAgent() {
             ? response.final_answer
             : "",
         runId: response.run_id ?? null,
+        timingsMs:
+          response.timings_ms && typeof response.timings_ms === "object"
+            ? response.timings_ms
+            : null,
         memoryError: response.memory_error ?? null,
       });
       setState("success");
