@@ -151,3 +151,13 @@ export async function deprecateMemory(id) {
     "Failed to deprecate memory.",
   );
 }
+
+export async function listRuns(limit = 20) {
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+  const payload = await requestJson(
+    `/api/runs?limit=${encodeURIComponent(safeLimit)}`,
+    { method: "GET" },
+    "Could not load run history.",
+  );
+  return Array.isArray(payload.runs) ? payload.runs : [];
+}
