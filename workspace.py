@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
+import stat
 import threading
 from pathlib import Path
 
@@ -77,16 +79,50 @@ class FileConflictError(RuntimeError):
         self.current_version = current_version
 
 
+def is_reparse_or_symlink(path: Path) -> bool:
+    """Return True for symlinks and Windows junctions/reparse points."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return False
+    is_junction = getattr(os.path, "isjunction", None)
+    if is_junction is not None:
+        try:
+            if is_junction(path):
+                return True
+        except OSError:
+            pass
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            return bool(
+                getattr(st, "st_file_attributes", 0)
+                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+            )
+        except OSError:
+            return False
+    return False
+
+
+def _normalize_component(name: str) -> str:
+    """Normalize a single filename component the way Windows NTFS interprets it."""
+    # Alternate data streams (e.g. ".env::$DATA") target the prefix before ":".
+    base = name.split(":", 1)[0]
+    # NTFS ignores trailing dots and spaces (e.g. ".env.", ".env ").
+    return base.rstrip(" .").lower()
+
+
 def is_blocked_name(name: str) -> bool:
     """Return True for sensitive or database filenames that must never be exposed."""
-    low = name.lower()
+    low = _normalize_component(name)
     if low == ".env" or low.startswith(".env."):
         return True
     return low.endswith(_BLOCKED_EXTENSIONS)
 
 
 def _is_git_or_blocked(name: str) -> bool:
-    return name.lower() == ".git" or is_blocked_name(name)
+    return _normalize_component(name) == ".git" or is_blocked_name(name)
 
 
 def derive_project_id(path: Path) -> str:
@@ -139,6 +175,8 @@ def _check_not_blocked_parts(parts: tuple[str, ...]) -> None:
     for part in parts:
         if part in ("", "."):
             continue
+        if ":" in part:
+            raise PermissionError(f"Access to alternate data stream or invalid name '{part}' is not allowed")
         if _is_git_or_blocked(part):
             raise PermissionError(f"Access to '{part}' is not allowed")
 
@@ -192,17 +230,137 @@ def resolve_safe_path(
     if check_blocked:
         if not req.is_absolute():
             _check_not_blocked_parts(req.parts)
+        else:
+            # Check relative parts inside root (do not inspect drive letter like "C:").
+            try:
+                _check_not_blocked_parts(req.relative_to(root_resolved).parts)
+            except ValueError:
+                pass
         _check_not_blocked_parts(rel_resolved.parts)
 
     return resolved
 
 
+def resolve_link_safe_path(
+    root: Path | str,
+    rel_path: str,
+    *,
+    check_blocked: bool = True,
+) -> Path:
+    """Resolve the parent directory strictly inside root, keeping the final component intact.
+
+    Used for DELETE and rename so operations act on a symlink or junction entry
+    itself and never follow the final component into its target.
+    """
+    if not isinstance(rel_path, str) or "\x00" in rel_path:
+        raise ValueError("Invalid path")
+
+    root_resolved = Path(root).resolve(strict=True)
+    cleaned = rel_path.strip()
+    if cleaned in ("", "."):
+        raise PermissionError("Operation is not allowed on the workspace root")
+
+    req = Path(cleaned)
+    if req.is_absolute():
+        try:
+            rel_from_root = req.relative_to(root_resolved)
+        except ValueError as exc:
+            raise PermissionError("Path is outside the workspace") from exc
+        parts = rel_from_root.parts
+    else:
+        parts = req.parts
+
+    if not parts or parts == (".",):
+        raise PermissionError("Operation is not allowed on the workspace root")
+
+    # Guard against path traversal in any component before resolving parent.
+    if any(p == ".." for p in parts):
+        # Resolve parent safely to handle benign "a/../b", still rejecting escapes.
+        candidate_no_follow = Path(os.path.normpath(root_resolved / Path(*parts)))
+        try:
+            rel_from_root = candidate_no_follow.relative_to(root_resolved)
+        except ValueError as exc:
+            raise PermissionError("Path is outside the workspace") from exc
+        parts = rel_from_root.parts
+        if not parts:
+            raise PermissionError("Operation is not allowed on the workspace root")
+
+    final_name = parts[-1]
+    if final_name in ("", ".", ".."):
+        raise PermissionError("Operation is not allowed on the workspace root")
+
+    if check_blocked:
+        _check_not_blocked_parts(parts)
+
+    # Resolve every parent directory component strictly inside root.
+    parent = root_resolved
+    for part in parts[:-1]:
+        parent = parent / part
+        if is_reparse_or_symlink(parent):
+            try:
+                parent = parent.resolve(strict=True)
+                parent.relative_to(root_resolved)
+                if check_blocked:
+                    _check_not_blocked_parts(parent.relative_to(root_resolved).parts)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise PermissionError("Parent path escapes the workspace via link") from exc
+        else:
+            try:
+                parent_resolved = parent.resolve(strict=False)
+                parent_resolved.relative_to(root_resolved)
+                parent = parent_resolved
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise PermissionError("Parent path is outside the workspace") from exc
+
+    target = parent / final_name
+    if target == root_resolved:
+        raise PermissionError("Operation is not allowed on the workspace root")
+    return target
+
+
+def remove_link_entry(path: Path) -> None:
+    """Remove a symlink or Windows junction entry itself without touching its target."""
+    if path.is_symlink():
+        try:
+            path.unlink()
+            return
+        except (IsADirectoryError, PermissionError):
+            os.rmdir(path)
+            return
+    # Windows junctions are removed safely with os.rmdir (never shutil.rmtree).
+    os.rmdir(path)
+
+
+def safe_rmtree(folder: Path) -> None:
+    """Recursively delete a real directory without ever descending into symlinks or junctions."""
+    if is_reparse_or_symlink(folder):
+        remove_link_entry(folder)
+        return
+    with os.scandir(folder) as it:
+        for entry in it:
+            entry_path = Path(entry.path)
+            if is_reparse_or_symlink(entry_path):
+                remove_link_entry(entry_path)
+            elif entry.is_dir(follow_symlinks=False):
+                safe_rmtree(entry_path)
+            else:
+                entry_path.unlink()
+    os.rmdir(folder)
+
+
 def dir_contains_blocked_or_git(folder: Path) -> bool:
-    """Return True if folder (recursively) contains .git or any blocked file."""
+    """Return True if folder (recursively, without following links) contains .git or any blocked file."""
+    if is_reparse_or_symlink(folder):
+        return False
     for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        keep_dirs = []
         for name in dirnames:
             if _is_git_or_blocked(name):
                 return True
+            sub = Path(dirpath) / name
+            if not is_reparse_or_symlink(sub):
+                keep_dirs.append(name)
+        dirnames[:] = keep_dirs
         for name in filenames:
             if _is_git_or_blocked(name):
                 return True

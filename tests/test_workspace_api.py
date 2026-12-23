@@ -197,6 +197,88 @@ def test_symlink_escape_rejected(isolated_env, tmp_path):
         assert "escape.txt" not in tools.list_files(root)
 
 
+def _create_dir_link(link: Path, target: Path) -> None:
+    import subprocess
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        os.symlink(target, link)
+
+
+def test_junction_delete_and_rename_preserve_target(isolated_env, tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    outside_dir = tmp_path / "real_target"
+    outside_dir.mkdir()
+    target_file = outside_dir / "keep_me.txt"
+    target_file.write_bytes(b"important data\n")
+
+    junc = root / "linked_dir"
+    _create_dir_link(junc, outside_dir)
+    assert ws.is_reparse_or_symlink(junc)
+
+    with TestClient(main.app) as client:
+        client.post("/api/workspace/open", json={"path": str(root)})
+        # Reading through the junction must be blocked
+        assert client.get("/api/files/content", params={"path": "linked_dir/keep_me.txt"}).status_code == 403
+        # Tree and agent list_files must not expose the escaping junction
+        assert client.get("/api/files/tree").json()["entries"] == []
+        assert tools.list_files(root) == "(no files)"
+
+        # Rename acts on the link itself; target survives untouched
+        r_ren = client.post(
+            "/api/files/rename",
+            json={"old_path": "linked_dir", "new_path": "renamed_link"},
+        )
+        assert r_ren.status_code == 200, r_ren.text
+        assert not os.path.lexists(junc)
+        assert ws.is_reparse_or_symlink(root / "renamed_link")
+        assert target_file.exists() and target_file.read_bytes() == b"important data\n"
+
+        # Delete removes only the link; target survives untouched
+        r_del = client.delete("/api/files", params={"path": "renamed_link"})
+        assert r_del.status_code == 200, r_del.text
+        assert not os.path.lexists(root / "renamed_link")
+        assert target_file.exists() and target_file.read_bytes() == b"important data\n"
+
+        # Deleting a real parent folder that contains a junction must NOT wipe the target
+        nested_parent = root / "parent"
+        nested_parent.mkdir()
+        (nested_parent / "child.txt").write_bytes(b"ok\n")
+        _create_dir_link(nested_parent / "inner_junc", outside_dir)
+        r_del_parent = client.delete("/api/files", params={"path": "parent"})
+        assert r_del_parent.status_code == 200, r_del_parent.text
+        assert not nested_parent.exists()
+        assert target_file.exists() and target_file.read_bytes() == b"important data\n"
+
+
+def test_windows_env_name_variants_blocked(isolated_env, tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    env_file = root / ".env"
+    env_file.write_bytes(b"GROQ_API_KEY=real-secret\n")
+
+    variants = (".env.", ".env ", ".env::$DATA", ".env. .", ".env:stream")
+    with TestClient(main.app) as client:
+        client.post("/api/workspace/open", json={"path": str(root)})
+        for name in variants:
+            assert client.get("/api/files/content", params={"path": name}).status_code == 403, name
+            assert client.put(
+                "/api/files/content",
+                json={"path": name, "content": "OVERWRITTEN", "version": "deadbeef"},
+            ).status_code == 403, name
+            assert client.post(
+                "/api/files",
+                json={"path": name, "type": "file", "content": "CREATED"},
+            ).status_code == 403, name
+    assert env_file.read_bytes() == b"GROQ_API_KEY=real-secret\n"
+
+
 def test_agent_edit_preserves_crlf_and_run_tests_strips_secrets(tmp_path, monkeypatch):
     f = tmp_path / "mod.py"
     f.write_bytes(b"x = 1\r\ny = 2\r\n")

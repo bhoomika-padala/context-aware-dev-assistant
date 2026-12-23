@@ -34,7 +34,10 @@ async function requestJson(path, options, fallbackMessage) {
   }
 
   if (!response.ok) {
-    throw new Error(responseError(payload, response.status) || fallbackMessage);
+    const err = new Error(responseError(payload, response.status) || fallbackMessage);
+    err.status = response.status;
+    err.detail = payload?.detail;
+    throw err;
   }
 
   if (!payload || typeof payload !== "object") {
@@ -152,12 +155,116 @@ export async function deprecateMemory(id) {
   );
 }
 
-export async function listRuns(limit = 20) {
+export async function listRuns(limit = 20, projectId) {
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+  const params = new URLSearchParams({ limit: String(safeLimit) });
+  if (typeof projectId === "string" && projectId.trim()) {
+    params.set("project_id", projectId.trim());
+  }
   const payload = await requestJson(
-    `/api/runs?limit=${encodeURIComponent(safeLimit)}`,
+    `/api/runs?${params.toString()}`,
     { method: "GET" },
     "Could not load run history.",
   );
   return Array.isArray(payload.runs) ? payload.runs : [];
+}
+
+export async function getWorkspace() {
+  const payload = await requestJson(
+    "/api/workspace",
+    { method: "GET" },
+    "Could not read workspace status.",
+  );
+  return payload.workspace ?? null;
+}
+
+export async function getRecentWorkspaces(limit = 10) {
+  const payload = await requestJson(
+    `/api/workspace/recent?limit=${encodeURIComponent(limit)}`,
+    { method: "GET" },
+    "Could not load recent folders.",
+  );
+  return {
+    workspaces: Array.isArray(payload.workspaces) ? payload.workspaces : [],
+    sample: payload.sample ?? null,
+  };
+}
+
+export async function openWorkspace(path) {
+  if (typeof path !== "string" || !path.trim()) {
+    throw new TypeError("Folder path must be a non-empty absolute path.");
+  }
+  const payload = await requestJson(
+    "/api/workspace/open",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: path.trim() }),
+    },
+    "Could not open folder.",
+  );
+  return payload.workspace;
+}
+
+export async function closeWorkspace() {
+  await requestJson(
+    "/api/workspace/close",
+    { method: "POST" },
+    "Could not close folder.",
+  );
+  return null;
+}
+
+export async function getFileTree(path = "") {
+  const qs = path ? `?path=${encodeURIComponent(path)}` : "";
+  const payload = await requestJson(
+    `/api/files/tree${qs}`,
+    { method: "GET" },
+    "Could not load folder contents.",
+  );
+  return Array.isArray(payload.entries) ? payload.entries : [];
+}
+
+export async function saveFileContent(path, content, version) {
+  return requestJson(
+    "/api/files/content",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, content, version }),
+    },
+    "Could not save file.",
+  );
+}
+
+export async function createFileEntry(path, type = "file", content = "") {
+  return requestJson(
+    "/api/files",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, type, content }),
+    },
+    `Could not create ${type === "dir" ? "folder" : "file"}.`,
+  );
+}
+
+export async function renameFileEntry(oldPath, newPath) {
+  return requestJson(
+    "/api/files/rename",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+    },
+    "Could not rename item.",
+  );
+}
+
+export async function deleteFileEntry(path) {
+  return requestJson(
+    `/api/files?path=${encodeURIComponent(path)}`,
+    { method: "DELETE" },
+    "Could not delete item.",
+  );
 }

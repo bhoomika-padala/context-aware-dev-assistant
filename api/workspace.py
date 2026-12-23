@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Literal
 
@@ -46,11 +45,9 @@ def _require_root() -> Path:
     return Path(active["path"])
 
 
-def _safe_or_http(root: Path, rel_path: str, *, allow_root: bool = False) -> Path:
+def _safe_link_or_http(root: Path, rel_path: str) -> Path:
     try:
-        return ws.resolve_safe_path(
-            root, rel_path, allow_root=allow_root, check_blocked=True
-        )
+        return ws.resolve_link_safe_path(root, rel_path, check_blocked=True)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
@@ -183,20 +180,32 @@ def create_workspace_entry(payload: CreateFileRequest):
     return {"path": rel, "type": "file", **meta}
 
 
+def _safe_or_http(root: Path, rel_path: str, *, allow_root: bool = False) -> Path:
+    try:
+        return ws.resolve_safe_path(
+            root, rel_path, allow_root=allow_root, check_blocked=True
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/api/files/rename")
 def rename_workspace_entry(payload: RenameFileRequest):
     root = _require_root()
-    src = _safe_or_http(root, payload.old_path, allow_root=False)
-    dst = _safe_or_http(root, payload.new_path, allow_root=False)
+    src = _safe_link_or_http(root, payload.old_path)
+    dst = _safe_link_or_http(root, payload.new_path)
 
-    if not src.exists() and not src.is_symlink():
+    src_is_link = ws.is_reparse_or_symlink(src)
+    if not src_is_link and not src.exists():
         raise HTTPException(status_code=404, detail="Source path not found")
-    if src.is_dir() and ws.dir_contains_blocked_or_git(src):
+    if not src_is_link and src.is_dir() and ws.dir_contains_blocked_or_git(src):
         raise HTTPException(
             status_code=403,
             detail="Cannot rename a folder containing .git or blocked files",
         )
-    if dst.exists() or dst.is_symlink():
+    if ws.is_reparse_or_symlink(dst) or dst.exists():
         raise HTTPException(status_code=409, detail="Destination path already exists")
 
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -211,17 +220,20 @@ def rename_workspace_entry(payload: RenameFileRequest):
 @router.delete("/api/files")
 def delete_workspace_entry(path: str = Query(min_length=1)):
     root = _require_root()
-    target = _safe_or_http(root, path, allow_root=False)
-    if not target.exists() and not target.is_symlink():
+    target = _safe_link_or_http(root, path)
+    target_is_link = ws.is_reparse_or_symlink(target)
+    if not target_is_link and not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
 
-    if target.is_dir() and not target.is_symlink():
+    if target_is_link:
+        ws.remove_link_entry(target)
+    elif target.is_dir():
         if ws.dir_contains_blocked_or_git(target):
             raise HTTPException(
                 status_code=403,
                 detail="Cannot delete a folder containing .git or blocked files",
             )
-        shutil.rmtree(target)
+        ws.safe_rmtree(target)
     else:
         target.unlink()
 
