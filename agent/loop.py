@@ -101,11 +101,34 @@ def run_task(project_id, request, use_memory=False, workspace=None, max_steps=No
     seen = set()
     edited_file = False
     ran_tests = False
+    consecutive_parse_errors = 0
     answer, steps = "", 0
 
     t_agent = time.perf_counter()
     for steps in range(1, max_steps + 1):
         resp = llm.chat(SYSTEM, messages, tools=tools.TOOLS)
+
+        if resp.parse_error:
+            consecutive_parse_errors += 1
+            if consecutive_parse_errors > 2:
+                answer = (
+                    "Stopped: model output could not be parsed after 2 retries "
+                    f"({resp.parse_error})."
+                )
+                break
+            messages.append({
+                "role": "user",
+                "content": (
+                    "Your last response could not be parsed. "
+                    "Please reply again concisely with plain text or a valid tool call."
+                ),
+            })
+            trace.append(
+                f"Agent: (output parse failed, retry {consecutive_parse_errors}/2)"
+            )
+            continue
+
+        consecutive_parse_errors = 0
 
         # Recover when the model attempts to call an invalid tool.
         if resp.tool_error:

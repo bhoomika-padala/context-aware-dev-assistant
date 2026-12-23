@@ -57,10 +57,42 @@ def test_llm_handles_output_parse_failed(monkeypatch):
         chat = FakeChat()
 
     monkeypatch.setattr(llm, "_get_client", lambda: FakeClient())
-    resp = llm.chat("sys", [{"role": "user", "content": "hi"}], tools=[])
+    resp = llm.chat("sys", [{"role": "user", "content": "hi"}], tools=[{"name": "list_files", "description": "d", "parameters": {"type": "object", "properties": {}}}])
     assert resp.text == ""
     assert resp.tool_calls == []
-    assert resp.tool_error == "Parsing failed."
+    assert resp.tool_error == ""
+    assert resp.parse_error == "Parsing failed."
+
+    # Calls without tools must NOT silently return empty text.
+    import pytest
+    with pytest.raises(FakeBadRequest):
+        llm.chat("sys", [{"role": "user", "content": "hi"}])
+
+
+def test_llm_handles_tool_use_failed_separately(monkeypatch):
+    class FakeToolError(Exception):
+        status_code = 400
+        body = {
+            "error": {
+                "code": "tool_use_failed",
+                "message": "Unknown tool.",
+            }
+        }
+
+    class FakeCompletions:
+        def create(self, **_kwargs):
+            raise FakeToolError("400 tool_use_failed")
+
+    class FakeChat:
+        completions = FakeCompletions()
+
+    class FakeClient:
+        chat = FakeChat()
+
+    monkeypatch.setattr(llm, "_get_client", lambda: FakeClient())
+    resp = llm.chat("sys", [{"role": "user", "content": "hi"}], tools=[{"name": "list_files", "description": "d", "parameters": {"type": "object", "properties": {}}}])
+    assert resp.tool_error == "Unknown tool."
+    assert resp.parse_error == ""
 
 
 def test_update_noop_for_duplicate_task_without_task_state():

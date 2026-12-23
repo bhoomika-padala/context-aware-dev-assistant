@@ -890,19 +890,6 @@ textarea {
   padding: 4px;
 }
 
-.memory-inspector .memory-inspector-backdrop {
-  display: none;
-}
-
-.memory-inspector .memory-inspector-modal {
-  display: none;
-}
-
-.memory-inspector .memory-inspector-backdrop.active {
-  display: grid;
-  animation: fadeIn 0.2s ease-out;
-}
-
 .memory-inspector .memory-inspector-modal {
   animation: fadeIn 0.2s ease-out;
 }

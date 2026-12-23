@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 import config
 from agent import tools
 from memory import database as memory_database
+from memory import links
 from memory import retrieval
 from memory.pipeline import build_context
 
@@ -122,6 +123,8 @@ def create_memory(payload: MemoryRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    retrieval.index_memory(memory_id)
+    links.create_links(payload.project_id, memory_id)
     return {"memory_id": memory_id}
 
 
@@ -155,6 +158,8 @@ def edit_memory(memory_id: int, payload: MemoryEditRequest):
     if state_change:
         memory_database.set_task_state(memory_id, payload.task_state)
     retrieval.index_memory(memory_id)
+    memory_database.clear_links(memory_id)
+    links.create_links(existing["project_id"], memory_id)
     return {"memory": _serialize_memory(memory_database.get_memory(memory_id))}
 
 

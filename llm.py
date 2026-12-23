@@ -25,6 +25,7 @@ class LLMResponse:
     text: str = ""
     tool_calls: list = field(default_factory=list)
     tool_error: str = ""
+    parse_error: str = ""
 
 
 def _get_client():
@@ -107,13 +108,20 @@ def chat(system, messages, tools=None, json_mode=False, max_tokens=None, tempera
         body = getattr(e, "body", None) or {}
         err = body.get("error", body) if isinstance(body, dict) else {}
 
-        if (getattr(e, "status_code", None) == 400
-                and err.get("code") in ("tool_use_failed", "output_parse_failed")):
-            return LLMResponse(
-                text="",
-                tool_calls=[],
-                tool_error=err.get("message", "invalid tool call")
-            )
+        if getattr(e, "status_code", None) == 400:
+            code = err.get("code")
+            if code == "tool_use_failed":
+                return LLMResponse(
+                    text="",
+                    tool_calls=[],
+                    tool_error=err.get("message", "invalid tool call"),
+                )
+            if code == "output_parse_failed" and tools:
+                return LLMResponse(
+                    text="",
+                    tool_calls=[],
+                    parse_error=err.get("message", "output could not be parsed"),
+                )
         raise
 
     return _parse(raw)

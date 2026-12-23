@@ -110,7 +110,11 @@ def list_files(root):
         dirs[:] = [d for d in dirs if d not in SKIP]
 
         for filename in files:
-            if filename.endswith((".db", ".sqlite", ".sqlite3")):
+            if (
+                filename == ".env"
+                or filename.startswith(".env.")
+                or filename.endswith((".db", ".sqlite", ".sqlite3", ".bak"))
+            ):
                 continue
 
             found.append(

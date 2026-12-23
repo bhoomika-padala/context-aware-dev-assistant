@@ -103,7 +103,7 @@ function buildMemoryQueryString(options) {
 
 export async function listMemories(options = {}) {
   const payload = await requestJson(
-    `/api/memories${buildMemoryQueryString(options)}`,
+    `/memories${buildMemoryQueryString(options)}`,
     { method: "GET" },
     "Could not load memories.",
   );
@@ -112,7 +112,7 @@ export async function listMemories(options = {}) {
 
 export async function createMemory(payload) {
   return requestJson(
-    "/api/memories",
+    "/memories",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -130,7 +130,7 @@ export async function createMemory(payload) {
 
 export async function updateMemory(id, payload) {
   return requestJson(
-    `/api/memories/${id}`,
+    `/memories/${id}`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -146,7 +146,7 @@ export async function updateMemory(id, payload) {
 
 export async function deprecateMemory(id) {
   return requestJson(
-    `/api/memories/${id}/deprecate`,
+    `/memories/${id}/deprecate`,
     { method: "POST", headers: { "Content-Type": "application/json" } },
     "Failed to deprecate memory.",
   );

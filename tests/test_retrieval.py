@@ -67,3 +67,17 @@ def test_retrieval_time_is_small(seeded):
     r.retrieve("p1", "login token expired")
     assert time.perf_counter() - t < 1.0
 
+def test_bounded_uses_bounded_cap_and_unbounded_uses_top_n(monkeypatch):
+    import numpy as np
+    import config
+    monkeypatch.setattr(config, "TOP_N", 2)
+    monkeypatch.setattr(config, "BOUNDED_CAP", 4)
+    vec = np.array([1.0, 0.0], dtype=np.float32)
+    monkeypatch.setattr(r, "embed", lambda _text: vec)
+    for i in range(5):
+        db.add_memory("p1", "architecture_note", f"arch {i}", "auth module detail", embedding=vec.tobytes())
+        db.add_memory("p1", "decision", f"dec {i}", "auth module detail", embedding=vec.tobytes())
+    res = r.retrieve("p1", "auth module detail", categories=("architecture_note", "decision"))
+    assert len(res["architecture_note"]) == 4
+    assert len(res["decision"]) == 2
+

@@ -15,9 +15,12 @@ const CATEGORIES = [
   "task",
 ];
 
-const PROJECT_ID = typeof import.meta.env.VITE_PROJECT_ID === "string"
-  ? import.meta.env.VITE_PROJECT_ID
-  : "default-project";
+const PROJECT_ID = (
+  typeof import.meta.env.VITE_PROJECT_ID === "string"
+  && import.meta.env.VITE_PROJECT_ID.trim()
+)
+  ? import.meta.env.VITE_PROJECT_ID.trim()
+  : "context-aware-dev-assistant";
 
 const STATUS_BADGE_STYLE = {
   active: { color: "#4ade80", border: "#166534" },
@@ -522,7 +525,14 @@ export default function MemoryInspector() {
                   Category
                   <select
                     value={addForm.category}
-                    onChange={(event) => setAddForm({ ...addForm, category: event.target.value })}
+                    onChange={(event) => {
+                      const nextCategory = event.target.value;
+                      setAddForm({
+                        ...addForm,
+                        category: nextCategory,
+                        task_state: nextCategory === "task" ? addForm.task_state : "",
+                      });
+                    }}
                     disabled={addLoading}
                     style={{ padding: "6px 8px", border: "1px solid #334155", borderRadius: 6, background: "#0f172a", color: "#e2e8f0", fontSize: 12 }}
                   >
@@ -552,20 +562,22 @@ export default function MemoryInspector() {
                   style={{ padding: "6px 8px", border: "1px solid #334155", borderRadius: 6, background: "#020617", color: "#e2e8f0", fontSize: 12, resize: "vertical" }}
                 />
               </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, color: "#cbd5e1", fontSize: 12, fontWeight: 600 }}>
-                Task state (optional)
-                <select
-                  value={addForm.task_state}
-                  onChange={(event) => setAddForm({ ...addForm, task_state: event.target.value })}
-                  disabled={addLoading}
-                  style={{ padding: "6px 8px", border: "1px solid #334155", borderRadius: 6, background: "#0f172a", color: "#e2e8f0", fontSize: 12 }}
-                >
-                  <option value="">(none)</option>
-                  <option value="open">open</option>
-                  <option value="in_progress">in_progress</option>
-                  <option value="resolved">resolved</option>
-                </select>
-              </label>
+              {addForm.category === "task" && (
+                <label style={{ display: "flex", flexDirection: "column", gap: 4, color: "#cbd5e1", fontSize: 12, fontWeight: 600 }}>
+                  Task state (optional)
+                  <select
+                    value={addForm.task_state}
+                    onChange={(event) => setAddForm({ ...addForm, task_state: event.target.value })}
+                    disabled={addLoading}
+                    style={{ padding: "6px 8px", border: "1px solid #334155", borderRadius: 6, background: "#0f172a", color: "#e2e8f0", fontSize: 12 }}
+                  >
+                    <option value="">(none)</option>
+                    <option value="open">open</option>
+                    <option value="in_progress">in_progress</option>
+                    <option value="resolved">resolved</option>
+                  </select>
+                </label>
+              )}
               {addError && <p style={{ margin: 0, color: "#f87171", fontSize: 12 }}>{addError}</p>}
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                 <button

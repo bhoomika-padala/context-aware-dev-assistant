@@ -161,8 +161,11 @@ def test_agent_errors_are_persisted_without_exposing_exception_details(
     assert "credentials" not in response.text
     assert response.headers.get("x-run-id")
     with closing(sqlite3.connect(task_run_database)) as connection:
-        status = connection.execute(
-            "SELECT status FROM task_runs WHERE id = ?",
+        status, timings_raw = connection.execute(
+            "SELECT status, timings_ms FROM task_runs WHERE id = ?",
             (response.headers["x-run-id"],),
-        ).fetchone()[0]
+        ).fetchone()
     assert status == "failed"
+    timings = json.loads(timings_raw)
+    assert isinstance(timings["total_ms"], (int, float))
+    assert timings["total_ms"] >= 0

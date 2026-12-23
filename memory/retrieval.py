@@ -57,7 +57,7 @@ def _age_days(m):
     return max((datetime.now(timezone.utc) - t).total_seconds() / 86400, 0.0)
 
 
-def _score_category(entries, query, q_vec):
+def _score_category(entries, query, q_vec, limit=None):
     texts = [entry_text(m) for m in entries]
     mat = np.vstack([
         from_blob(m["embedding"]) if m["embedding"] else embed(t)
@@ -87,7 +87,7 @@ def _score_category(entries, query, q_vec):
                 "bm25": float(bm25_raw[i]), "recency": float(recency[i]),
             })
     hits.sort(key=lambda h: h["score"], reverse=True)
-    return hits[:config.TOP_N]
+    return hits[: config.TOP_N if limit is None else limit]
 
 
 def retrieve(project_id, query, categories=None):
@@ -109,9 +109,8 @@ def retrieve(project_id, query, categories=None):
         else:
             if q_vec is None:
                 q_vec = embed(query)
-            hits = _score_category(entries, query, q_vec)
-            if cat in config.BOUNDED:
-                hits = hits[:config.BOUNDED_CAP]
+            limit = config.BOUNDED_CAP if cat in config.BOUNDED else config.TOP_N
+            hits = _score_category(entries, query, q_vec, limit=limit)
             if hits:
                 out[cat] = hits
     return out

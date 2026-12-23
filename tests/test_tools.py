@@ -28,6 +28,14 @@ def test_list_files_skips_cache_dirs(tmp_path):
     (tmp_path / "__pycache__" / "x.pyc").write_text("")
     assert tools.execute(tmp_path, "list_files", {}) == "a.py"
 
+def test_list_files_skips_env_and_bak_files(tmp_path):
+    (tmp_path / "a.py").write_text("")
+    (tmp_path / ".env").write_text("SECRET=1")
+    (tmp_path / ".env.local").write_text("SECRET=2")
+    (tmp_path / "memory.db.bak").write_text("bak")
+    (tmp_path / "notes.bak").write_text("bak")
+    assert tools.execute(tmp_path, "list_files", {}) == "a.py"
+
 def test_missing_argument_and_unknown_tool(tmp_path):
     assert tools.execute(tmp_path, "read_file", {}).startswith("Error")
     assert tools.execute(tmp_path, "rm_rf", {}).startswith("Error")

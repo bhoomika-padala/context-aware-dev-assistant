@@ -2,8 +2,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from memory import database
-from memory.retrieval import retrieve_memories
+from memory import database, retrieval
 
 
 SCENARIO_FILE = Path(__file__).parent / "scenarios" / "basic.json"
@@ -25,12 +24,17 @@ def run_evaluation(scenario_file=SCENARIO_FILE):
                     memory["description"],
                     memory["experience"],
                 )
-                results = retrieve_memories(
+                results = retrieval.retrieve(
                     scenario["project_id"], scenario["query"]
                 )
+                entries = [
+                    item
+                    for category_items in results.values()
+                    for item in category_items
+                ]
                 if any(
                     item["description"] == scenario["expected_description"]
-                    for item in results
+                    for item in entries
                 ):
                     hits += 1
     finally:

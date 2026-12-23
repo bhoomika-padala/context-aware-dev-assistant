@@ -55,3 +55,15 @@ def test_record_failure_does_not_lose_the_answer(monkeypatch, ws):
     monkeypatch.setattr(pipeline, "record", fail)
     res = loop.run_task("p1", "q", use_memory=True, workspace=ws)
     assert res["answer"] == "done" and "rate limited" in res["memory_error"]
+
+def test_output_parse_failed_retries_twice_without_tool_rejection_message(monkeypatch, ws):
+    bad = llm.LLMResponse(parse_error="bad parse")
+    seen = script(monkeypatch, bad, bad, bad, R("never reached"))
+    res = loop.run_task("p1", "q", use_memory=False, workspace=ws, max_steps=10)
+    assert res["steps"] == 3
+    assert len(seen) == 3
+    assert "could not be parsed" in res["answer"].lower()
+    # Retry prompts must NOT tell the model its tool call was rejected.
+    retry_prompts = [m[-1]["content"] for m in seen[1:]]
+    assert all("tool call was rejected" not in p.lower() for p in retry_prompts)
+    assert all("could not be parsed" in p.lower() for p in retry_prompts)

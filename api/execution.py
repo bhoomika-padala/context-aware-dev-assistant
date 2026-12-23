@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 import uuid
 
 from fastapi import APIRouter, HTTPException, Query, Response
@@ -43,6 +44,7 @@ async def execute_task(payload: ExecuteRequest, response: Response):
         )
 
     task_id = str(uuid.uuid4())
+    t_start = time.perf_counter()
     try:
         try:
             result = await run_in_threadpool(
@@ -55,6 +57,9 @@ async def execute_task(payload: ExecuteRequest, response: Response):
             )
         except Exception as exc:
             logger.exception("Agent task failed")
+            failed_timings = {
+                "total_ms": round((time.perf_counter() - t_start) * 1000, 2)
+            }
             run_id = db.save_task_run(
                 request=task,
                 status="failed",
@@ -67,7 +72,7 @@ async def execute_task(payload: ExecuteRequest, response: Response):
                 summary_report="## Task failed\nThe agent could not complete this task.",
                 task_id=task_id,
                 retrieval_details=[],
-                timings_ms=None,
+                timings_ms=failed_timings,
             )
             response.headers["X-Run-ID"] = run_id
             raise HTTPException(

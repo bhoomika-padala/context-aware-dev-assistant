@@ -120,7 +120,10 @@ def list_task_runs(limit=20):
         ):
             raw = item.get(key)
             if isinstance(raw, str):
-                item[key] = json.loads(raw)
+                try:
+                    item[key] = json.loads(raw)
+                except json.JSONDecodeError:
+                    item[key] = default
             elif raw is None:
                 item[key] = default
         if isinstance(item["memory_updates"], list):

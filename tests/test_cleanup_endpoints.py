@@ -76,7 +76,17 @@ def test_file_endpoints_are_workspace_safe(tmp_path, monkeypatch):
 
 def test_memory_crud_endpoints(monkeypatch):
     monkeypatch.setattr(retrieval, "preload", lambda: None)
-    monkeypatch.setattr(retrieval, "index_memory", lambda _mid: None)
+    indexed = []
+    linked = []
+    cleared = []
+    monkeypatch.setattr(retrieval, "index_memory", lambda mid: indexed.append(mid))
+    from memory import links
+    monkeypatch.setattr(links, "create_links", lambda pid, mid: linked.append((pid, mid)) or [])
+    orig_clear = memory_db.clear_links
+    def spy_clear(mid):
+        cleared.append(mid)
+        return orig_clear(mid)
+    monkeypatch.setattr(memory_db, "clear_links", spy_clear)
 
     with TestClient(main.app) as client:
         created = client.post(
@@ -90,6 +100,8 @@ def test_memory_crud_endpoints(monkeypatch):
         )
         assert created.status_code == 201
         mid = created.json()["memory_id"]
+        assert indexed == [mid]
+        assert linked == [("p1", mid)]
 
         listed = client.get("/memories", params={"project_id": "p1", "category": "task"})
         assert listed.status_code == 200
@@ -109,6 +121,9 @@ def test_memory_crud_endpoints(monkeypatch):
         assert edited.status_code == 200
         assert edited.json()["memory"]["description"] == "Add API docs"
         assert edited.json()["memory"]["task_state"] == "in_progress"
+        assert indexed == [mid, mid]
+        assert cleared == [mid]
+        assert linked == [("p1", mid), ("p1", mid)]
 
         bad_state = client.patch(
             f"/memories/{mid}",
@@ -136,6 +151,50 @@ def test_memory_crud_endpoints(monkeypatch):
         )
         assert len(with_dep.json()["memories"]) == 1
         assert with_dep.json()["memories"][0]["status"] == "deprecated"
+
+
+def test_list_runs_handles_malformed_json(tmp_path, monkeypatch):
+    runs_db = tmp_path / "malformed-runs.db"
+    monkeypatch.setattr(task_db, "DATABASE_PATH", runs_db)
+    task_db.initialize_database()
+    with closing(sqlite3.connect(runs_db)) as con:
+        con.execute(
+            """
+            INSERT INTO task_runs (
+                id, request, status, final_answer, step_count,
+                execution_trace, test_results, retrieved_memory_ids,
+                memory_updates, summary_report,
+                task_id, retrieval_details, timings_ms
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "bad-row",
+                "Broken json row",
+                "completed",
+                "ok",
+                1,
+                "{bad",
+                "{bad",
+                "{bad",
+                "{bad",
+                "ok",
+                "t-1",
+                "{bad",
+                "{bad",
+            ),
+        )
+        con.commit()
+
+    runs = task_db.list_task_runs(limit=5)
+    assert len(runs) == 1
+    row = runs[0]
+    assert row["execution_trace"] == []
+    assert row["test_results"] is None
+    assert row["retrieved_memory_ids"] == []
+    assert row["memory_updates"] == []
+    assert row["retrieval_details"] == []
+    assert row["timings_ms"] is None
 
 
 def test_list_runs_endpoint_filters_noop(tmp_path, monkeypatch):
