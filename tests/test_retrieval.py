@@ -53,7 +53,7 @@ def test_irrelevant_query_returns_nothing_for_scored_categories(seeded):
 
 def test_bounded_categories_included_directly(seeded):
     res = r.retrieve("p1", "recipe for banana bread")
-    assert "convention" in res and "architecture_note" in res
+    assert "convention" in res and "architecture_note" not in res
 
 def test_deprecated_entries_excluded(seeded):
     db.deprecate_memory(seeded[3])  # PostgreSQL decision

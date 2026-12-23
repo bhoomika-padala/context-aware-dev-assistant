@@ -108,7 +108,7 @@ def chat(system, messages, tools=None, json_mode=False, max_tokens=None, tempera
         err = body.get("error", body) if isinstance(body, dict) else {}
 
         if (getattr(e, "status_code", None) == 400
-                and err.get("code") == "tool_use_failed"):
+                and err.get("code") in ("tool_use_failed", "output_parse_failed")):
             return LLMResponse(
                 text="",
                 tool_calls=[],

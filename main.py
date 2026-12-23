@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.execution import router as execution_router
 from api.main import router as memory_router
 from db import initialize_database
+from memory import retrieval
 from memory.database import initialize_database as initialize_memory_database
 
 
@@ -13,6 +14,7 @@ from memory.database import initialize_database as initialize_memory_database
 async def lifespan(app):
     initialize_database()
     initialize_memory_database()
+    retrieval.preload()
     yield
 
 

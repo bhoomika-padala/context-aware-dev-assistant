@@ -24,7 +24,7 @@ def test_tool_then_answer_and_record(monkeypatch, ws):
     recorded = {}
     monkeypatch.setattr(pipeline, "build_context", lambda p, r, code_context="": ("PROMPT", [7]))
     monkeypatch.setattr(pipeline, "record", lambda p, t: recorded.setdefault("t", t) and [])
-    res = loop.run_task("p1", "fix it", workspace=ws)
+    res = loop.run_task("p1", "fix it", use_memory=True, workspace=ws)
     assert res["answer"] == "done" and res["steps"] == 2 and res["injected"] == [7]
     assert "read_file" in recorded["t"] and "User: fix it" in recorded["t"]
 
@@ -53,5 +53,5 @@ def test_record_failure_does_not_lose_the_answer(monkeypatch, ws):
     monkeypatch.setattr(pipeline, "build_context", lambda p, r, code_context="": ("P", []))
     def fail(p, t): raise RuntimeError("rate limited")
     monkeypatch.setattr(pipeline, "record", fail)
-    res = loop.run_task("p1", "q", workspace=ws)
+    res = loop.run_task("p1", "q", use_memory=True, workspace=ws)
     assert res["answer"] == "done" and "rate limited" in res["memory_error"]

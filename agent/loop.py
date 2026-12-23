@@ -1,6 +1,8 @@
-
+import inspect
 import json
 import re
+import time
+import uuid
 from pathlib import Path
 
 import config
@@ -14,44 +16,80 @@ SYSTEM = """You are a software engineering agent working in a project workspace.
 - If an attempt fails, say so and say what you tried.
 - When done, reply with a short plain-text summary: what was wrong, what you changed,
   and whether the tests passed.
+- If the user is only stating a convention, decision, or rule with no code change requested, acknowledge it briefly without scanning files or calling tools.
 If background from earlier sessions is included in the request, use what is relevant,
 ignore what is not, and verify it against the actual code.
+Only call the listed tools. Don't repeat a call unless you have edited a file since."""
 
-IMPORTANT TOOL RESTRICTIONS:
-You may only call tools explicitly provided in the current
-tool definitions.
+_RULE_KEYWORDS = (
+    "always",
+    "never",
+    "remember",
+    "we use",
+    "convention",
+    "rule",
+    "from now on",
+    "prefer",
+    "must ",
+)
 
-Use only the provided tools:
-list_files, read_file, search_files, edit_file, run_tests.
-Do not invent other tool names.
-
-Never invent, assume, or call tools such as repo_browser.search
-or other unregistered tools.
-
-To inspect the repository:
-- Use list_files to discover files.
-- Use read_file to inspect file contents.
-- Use search_files to search for text in workspace files.
-- Use edit_file to create or modify files.
-- Use run_tests to execute tests.
-
-Do not use any tool name that is not provided."""
+_QUESTION_STARTS = (
+    "what ",
+    "which ",
+    "where ",
+    "who ",
+    "why ",
+    "how ",
+    "list ",
+    "show ",
+    "display ",
+    "get ",
+    "check ",
+)
 
 
 def _clip(text, n=500):
     text = str(text)
-    return text if len(text) <= n else text[:n] + " ...[truncated]"
+    if len(text) <= n:
+        return text
+    half = n // 2
+    return text[:half] + " ... " + text[-half:]
 
 
-def run_task(project_id, request, use_memory=False, workspace=None, max_steps=None):
+def _should_record_memory(request, edited_file, ran_tests):
+    """Skip extraction for pure questions or file listings unless a rule/fact is stated."""
+    if edited_file or ran_tests:
+        return True
+    req = request.strip().lower()
+    if any(kw in req for kw in _RULE_KEYWORDS):
+        return True
+    if req.endswith("?") or req.startswith(_QUESTION_STARTS):
+        return False
+    return True
+
+
+def run_task(project_id, request, use_memory=False, workspace=None, max_steps=None, task_id=None):
     """Host agent for the memory layer. The memory layer is used only through
     pipeline.build_context() before the task and pipeline.record() after it."""
+    t_total = time.perf_counter()
+    task_id = task_id or str(uuid.uuid4())
     root = Path(workspace) if workspace else config.WORKSPACE_DIR
     max_steps = max_steps or config.MAX_AGENT_STEPS
     code_context = "Files in the workspace:\n" + tools.list_files(root)
 
+    retrieval_details = []
+    retrieval_ms = 0.0
     if use_memory:
-        prompt, injected = pipeline.build_context(project_id, request, code_context=code_context)
+        t_ret = time.perf_counter()
+        if pipeline.build_context is pipeline._ORIGINAL_BUILD_CONTEXT:
+            prompt, injected, retrieval_details = pipeline.build_context_with_details(
+                project_id, request, code_context=code_context
+            )
+        else:
+            prompt, injected = pipeline.build_context(
+                project_id, request, code_context=code_context
+            )
+        retrieval_ms = round((time.perf_counter() - t_ret) * 1000, 2)
     else:
         prompt = f"## Current code context\n{code_context}\n\n## Developer request\n{request}"
         injected = []
@@ -60,8 +98,12 @@ def run_task(project_id, request, use_memory=False, workspace=None, max_steps=No
     trace = [f"User: {request}"]
     tool_events = []
     test_results = []
+    seen = set()
+    edited_file = False
+    ran_tests = False
     answer, steps = "", 0
 
+    t_agent = time.perf_counter()
     for steps in range(1, max_steps + 1):
         resp = llm.chat(SYSTEM, messages, tools=tools.TOOLS)
 
@@ -87,8 +129,23 @@ def run_task(project_id, request, use_memory=False, workspace=None, max_steps=No
         for call in resp.tool_calls:
             if "_parse_error" in call.args:
                 result = "Error: tool arguments were not valid JSON. Send a JSON object."
+                skipped = False
             else:
-                result = tools.execute(root, call.name, call.args)
+                key = (call.name, json.dumps(call.args, sort_keys=True))
+                if key in seen:
+                    result = "Already done, use the earlier result."
+                    skipped = True
+                else:
+                    result = tools.execute(root, call.name, call.args)
+                    skipped = False
+                    if call.name == "edit_file":
+                        if not str(result).lower().startswith("error"):
+                            seen.clear()
+                            edited_file = True
+                        else:
+                            seen.add(key)
+                    else:
+                        seen.add(key)
 
             trace.append(f"Agent: {call.name}({_clip(json.dumps(call.args), 200)})")
             trace.append(f"Tool result: {_clip(result)}")
@@ -100,7 +157,8 @@ def run_task(project_id, request, use_memory=False, workspace=None, max_steps=No
                 "result": result,
             })
 
-            if call.name == "run_tests":
+            if call.name == "run_tests" and not skipped:
+                ran_tests = True
                 exit_match = re.search(r"exit code (\d+)", result)
                 summary_match = re.search(
                     r"=+\s*(.*?)\s+in\s+[\d.]+s\s*=+", result, re.DOTALL
@@ -126,19 +184,38 @@ def run_task(project_id, request, use_memory=False, workspace=None, max_steps=No
     else:
         answer = f"Stopped after {max_steps} steps without a final answer."
 
+    agent_ms = round((time.perf_counter() - t_agent) * 1000, 2)
     trace.append(f"Agent: {answer}")
 
     updates, memory_error = None, None
-    if use_memory:
+    memory_write_ms = 0.0
+    if use_memory and _should_record_memory(request, edited_file, ran_tests):
+        t_write = time.perf_counter()
         try:
-            updates = pipeline.record(project_id, "\n".join(trace))
+            if "source_task_id" in inspect.signature(pipeline.record).parameters:
+                updates = pipeline.record(
+                    project_id, "\n".join(trace), source_task_id=task_id
+                )
+            else:
+                updates = pipeline.record(project_id, "\n".join(trace))
         except Exception as e:
             memory_error = f"{type(e).__name__}: {e}"
+        memory_write_ms = round((time.perf_counter() - t_write) * 1000, 2)
+
+    timings_ms = {
+        "retrieval_ms": retrieval_ms,
+        "agent_ms": agent_ms,
+        "memory_write_ms": memory_write_ms,
+        "total_ms": round((time.perf_counter() - t_total) * 1000, 2),
+    }
 
     return {
+        "task_id": task_id,
         "answer": answer,
         "prompt": prompt,
         "injected": injected,
+        "retrieval_details": retrieval_details,
+        "timings_ms": timings_ms,
         "memory_updates": updates,
         "memory_error": memory_error,
         "steps": steps,

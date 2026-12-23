@@ -3,8 +3,10 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import config
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATABASE_PATH = PROJECT_ROOT / "memory.db"
+DATABASE_PATH = config.DATABASE_PATH
 
 MEMORY_CATEGORIES = {
     "development_experience",
@@ -32,6 +34,8 @@ CREATE TABLE IF NOT EXISTS memories (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   last_used_at TEXT,
+  source_task_id TEXT,
+  use_count INTEGER NOT NULL DEFAULT 0,
   CHECK (
     (category = 'task') OR (task_state IS NULL)
   )
@@ -57,6 +61,16 @@ def get_connection():
 def initialize_database():
     with closing(get_connection()) as con:
         con.executescript(SCHEMA)
+        cols = {
+            row["name"]
+            for row in con.execute("PRAGMA table_info(memories)").fetchall()
+        }
+        if "source_task_id" not in cols:
+            con.execute("ALTER TABLE memories ADD COLUMN source_task_id TEXT")
+        if "use_count" not in cols:
+            con.execute(
+                "ALTER TABLE memories ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0"
+            )
         con.commit()
 
 
@@ -67,6 +81,7 @@ def add_memory(
     experience,
     task_state=None,
     embedding=None,
+    source_task_id=None,
 ):
     if category not in MEMORY_CATEGORIES:
         raise ValueError(f"Unknown category: {category}")
@@ -83,8 +98,8 @@ def add_memory(
         cur = con.execute(
             """INSERT INTO memories
                (project_id, category, description, experience,
-                task_state, embedding)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+                task_state, embedding, source_task_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
                 project_id,
                 category,
@@ -92,6 +107,7 @@ def add_memory(
                 experience,
                 task_state,
                 embedding,
+                source_task_id,
             ),
         )
         con.commit()
@@ -170,7 +186,8 @@ def mark_used(memory_ids):
     with closing(get_connection()) as con:
         con.execute(
             f"""UPDATE memories
-                SET last_used_at = CURRENT_TIMESTAMP
+                SET last_used_at = CURRENT_TIMESTAMP,
+                    use_count = COALESCE(use_count, 0) + 1
                 WHERE id IN ({placeholders})
                   AND status = 'active'
                   """,
@@ -178,13 +195,20 @@ def mark_used(memory_ids):
         )
         con.commit()
 
-def edit_memory(memory_id, description, experience, embedding=None):
+def edit_memory(
+    memory_id,
+    description,
+    experience,
+    embedding=None,
+    source_task_id=None,
+):
     with closing(get_connection()) as con:
         cur = con.execute(
             """UPDATE memories SET description = ?, experience = ?, embedding = ?,
+               source_task_id = COALESCE(?, source_task_id),
                updated_at = CURRENT_TIMESTAMP
                WHERE id = ? AND status = 'active'""",
-            (description, experience, embedding, memory_id))
+            (description, experience, embedding, source_task_id, memory_id))
         con.commit()
         return cur.rowcount == 1
 

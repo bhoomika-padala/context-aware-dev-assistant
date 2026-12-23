@@ -1,7 +1,8 @@
 import logging
 import threading
+import uuid
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -20,6 +21,11 @@ class ExecuteRequest(BaseModel):
     use_memory: bool = True
 
 
+@router.get("/api/runs")
+def get_recent_runs(limit: int = Query(default=20, ge=1, le=100)):
+    return {"runs": db.list_task_runs(limit=limit)}
+
+
 @router.post("/api/execute")
 async def execute_task(payload: ExecuteRequest, response: Response):
     task = payload.task.strip()
@@ -36,6 +42,7 @@ async def execute_task(payload: ExecuteRequest, response: Response):
             headers={"Retry-After": "2"},
         )
 
+    task_id = str(uuid.uuid4())
     try:
         try:
             result = await run_in_threadpool(
@@ -44,6 +51,7 @@ async def execute_task(payload: ExecuteRequest, response: Response):
                 task,
                 use_memory=payload.use_memory,
                 workspace=config.WORKSPACE_DIR,
+                task_id=task_id,
             )
         except Exception as exc:
             logger.exception("Agent task failed")
@@ -57,6 +65,9 @@ async def execute_task(payload: ExecuteRequest, response: Response):
                 retrieved_memory_ids=[],
                 memory_updates=[],
                 summary_report="## Task failed\nThe agent could not complete this task.",
+                task_id=task_id,
+                retrieval_details=[],
+                timings_ms=None,
             )
             response.headers["X-Run-ID"] = run_id
             raise HTTPException(
@@ -113,16 +124,20 @@ async def execute_task(payload: ExecuteRequest, response: Response):
             )
         else:
             report.append("- The agent did not run tests during this task.")
+        updates = [
+            update
+            for update in (result.get("memory_updates") or [])
+            if update.get("action") != "NOOP"
+        ]
         report.extend(["", "### Memory"])
         if result.get("memory_error"):
             report.append("- The task completed, but memory updates were unavailable.")
         else:
             report.append(
                 f"- Retrieved {len(result.get('injected') or [])} memories; "
-                f"recorded {len(result.get('memory_updates') or [])} memory updates."
+                f"recorded {len(updates)} memory updates."
             )
 
-        updates = result.get("memory_updates") or []
         memory_updates = [
             {
                 "action": update.get("action"),
@@ -134,6 +149,9 @@ async def execute_task(payload: ExecuteRequest, response: Response):
             }
             for update in updates
         ]
+        task_id = result.get("task_id") or task_id
+        retrieval_details = result.get("retrieval_details") or []
+        timings_ms = result.get("timings_ms")
         run_id = db.save_task_run(
             request=task,
             status="completed",
@@ -144,16 +162,22 @@ async def execute_task(payload: ExecuteRequest, response: Response):
             retrieved_memory_ids=result.get("injected") or [],
             memory_updates=memory_updates,
             summary_report="\n".join(report),
+            task_id=task_id,
+            retrieval_details=retrieval_details,
+            timings_ms=timings_ms,
         )
         response.headers["X-Run-ID"] = run_id
         return {
             "run_id": run_id,
+            "task_id": task_id,
             "status": "completed",
             "final_answer": result["answer"],
             "step_count": result["steps"],
             "execution_trace": execution_trace,
             "test_results": test_results,
             "retrieved_memory_ids": result.get("injected") or [],
+            "retrieval_details": retrieval_details,
+            "timings_ms": timings_ms,
             "memory_updates": memory_updates,
             "memory_error": (
                 "Memory updates could not be completed."

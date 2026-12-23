@@ -19,7 +19,8 @@ Rules:
 - Return at most 3 candidates. Fewer is better. Return [] if nothing is reusable.
 - For user-provided project information, preserve the facts and classify them
   into the most appropriate categories.
-- Do not require the user to explicitly say "remember" or "store".
+- Facts must come from the user or a tool result, not only the agent's summary.
+- Return [] for questions, file listings, and simple file creation.
 - Do not invent decisions, reasons, architecture, or conventions.
 - An implementation detail is not automatically a team decision.
 - A coding convention must be supported by an explicit project rule or practice.

@@ -9,6 +9,7 @@ from memory import database as db
 
 _model = None
 
+
 def _get_model():
     global _model
     if _model is None:
@@ -16,32 +17,45 @@ def _get_model():
         _model = SentenceTransformer(config.EMBEDDING_MODEL)  # ~90 MB first download
     return _model
 
+
+def preload():
+    """Call once on FastAPI startup so the first request avoids model-load latency."""
+    _get_model()
+
+
 def embed(text):
     # normalized vectors, so a dot product equals cosine similarity
     return _get_model().encode(text, normalize_embeddings=True).astype("float32")
 
+
 def to_blob(vec):
     return vec.astype("float32").tobytes()
+
 
 def from_blob(blob):
     return np.frombuffer(blob, dtype="float32")
 
+
 def entry_text(m):
     return f"{m['description']} {m['experience']}"
+
 
 def index_memory(memory_id):
     """Compute and store the embedding for one entry. Call after add or edit."""
     m = db.get_memory(memory_id)
     db.set_embedding(memory_id, to_blob(embed(entry_text(m))))
 
+
 def tokenize(text):
     # keeps identifiers such as parse_config as single tokens
     return re.findall(r"[a-z0-9_]+", text.lower())
+
 
 def _age_days(m):
     ts = m["last_used_at"] or m["updated_at"]
     t = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     return max((datetime.now(timezone.utc) - t).total_seconds() / 86400, 0.0)
+
 
 def _score_category(entries, query, q_vec):
     texts = [entry_text(m) for m in entries]
@@ -75,6 +89,7 @@ def _score_category(entries, query, q_vec):
     hits.sort(key=lambda h: h["score"], reverse=True)
     return hits[:config.TOP_N]
 
+
 def retrieve(project_id, query, categories=None):
     """Return {category: [entries]}. Categories with nothing relevant are omitted."""
     cats = categories or (*config.UNBOUNDED, *config.BOUNDED)
@@ -84,8 +99,8 @@ def retrieve(project_id, query, categories=None):
         entries = db.list_memories(project_id, category=cat)  # active only
         if not entries:
             continue
-        if cat in config.BOUNDED:
-            # small and stable: included directly, no scoring
+        if cat == "convention":
+            # small and stable: conventions are included directly, no scoring
             entries.sort(key=lambda m: m["updated_at"], reverse=True)
             out[cat] = [{"id": m["id"], "category": cat,
                          "description": m["description"],
@@ -95,6 +110,8 @@ def retrieve(project_id, query, categories=None):
             if q_vec is None:
                 q_vec = embed(query)
             hits = _score_category(entries, query, q_vec)
+            if cat in config.BOUNDED:
+                hits = hits[:config.BOUNDED_CAP]
             if hits:
                 out[cat] = hits
     return out
