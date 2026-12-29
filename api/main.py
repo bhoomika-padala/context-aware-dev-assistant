@@ -6,6 +6,8 @@ from memory import links
 from memory import retrieval
 from memory.pipeline import build_context
 
+import config
+
 
 router = APIRouter()
 
