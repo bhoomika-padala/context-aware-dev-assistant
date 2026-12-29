@@ -49,14 +49,17 @@ def test_initialize_database_migrates_legacy_memories_table(tmp_path, monkeypatc
 
 
 def test_file_endpoints_are_workspace_safe(tmp_path, monkeypatch):
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    (ws / "hello.py").write_text("print('hi')\n", encoding="utf-8")
+    import workspace as ws
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    (ws_dir / "hello.py").write_bytes(b"print('hi')\n")
     outside = tmp_path / "secret.txt"
     outside.write_text("secret", encoding="utf-8")
 
-    monkeypatch.setattr(config, "WORKSPACE_DIR", ws)
+    monkeypatch.setattr(task_db, "DATABASE_PATH", tmp_path / "task-runs.db")
+    task_db.initialize_database()
     monkeypatch.setattr(retrieval, "preload", lambda: None)
+    ws.manager.open(str(ws_dir))
 
     with TestClient(main.app) as client:
         listed = client.get("/api/files")
@@ -65,7 +68,10 @@ def test_file_endpoints_are_workspace_safe(tmp_path, monkeypatch):
 
         read_ok = client.get("/api/files/content", params={"path": "hello.py"})
         assert read_ok.status_code == 200
-        assert read_ok.json() == {"path": "hello.py", "content": "print('hi')\n"}
+        data = read_ok.json()
+        assert data["path"] == "hello.py"
+        assert data["content"] == "print('hi')\n"
+        assert isinstance(data["version"], str) and data["version"]
 
         traversal = client.get("/api/files/content", params={"path": "../secret.txt"})
         assert traversal.status_code == 403

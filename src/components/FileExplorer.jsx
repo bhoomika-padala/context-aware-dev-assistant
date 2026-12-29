@@ -1,292 +1,287 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { getFileContent, listFiles } from "../api/client";
+import { getFileTree } from "../api/client";
 
-function groupFilesByFolder(files) {
-  const rootFiles = [];
-  const folders = new Map();
+function TreeBranch({
+  entries,
+  depth,
+  expanded,
+  childrenMap,
+  loadingDirs,
+  selectedPath,
+  onToggleDir,
+  onSelectFile,
+  onRequestRename,
+  onRequestDelete,
+}) {
+  return (
+    <ul className="wb-tree-list" role={depth === 0 ? "tree" : "group"}>
+      {entries.map((entry) => {
+        const isDir = entry.type === "dir";
+        const isOpen = isDir && Boolean(expanded[entry.path]);
+        const isLoading = isDir && Boolean(loadingDirs[entry.path]);
+        const isSelected = !isDir && selectedPath === entry.path;
+        const padLeft = 8 + depth * 14;
 
-  for (const fullPath of files) {
-    const idx = fullPath.indexOf("/");
-    if (idx === -1) {
-      rootFiles.push({ path: fullPath, name: fullPath });
-    } else {
-      const folder = fullPath.slice(0, idx);
-      const name = fullPath.slice(idx + 1);
-      if (!folders.has(folder)) folders.set(folder, []);
-      folders.get(folder).push({ path: fullPath, name });
-    }
-  }
+        return (
+          <li key={entry.path} role="treeitem" aria-expanded={isDir ? isOpen : undefined}>
+            <div className={`wb-tree-row${isSelected ? " is-selected" : ""}`}>
+              <button
+                type="button"
+                className={`wb-tree-item${isDir ? " is-dir" : " is-file"}`}
+                style={{ paddingLeft: padLeft }}
+                title={entry.path}
+                onClick={() => (isDir ? onToggleDir(entry.path) : onSelectFile(entry))}
+              >
+                <span className="wb-tree-caret" aria-hidden="true">
+                  {isDir ? (isOpen ? "▾" : "▸") : "·"}
+                </span>
+                <span className="wb-tree-name">
+                  {entry.name}
+                  {isDir ? "/" : ""}
+                </span>
+              </button>
 
-  return {
-    rootFiles,
-    folders: Array.from(folders.entries()).sort(([a], [b]) =>
-      a.localeCompare(b),
-    ),
-  };
+              <div className="wb-tree-row-actions">
+                <button
+                  type="button"
+                  className="wb-row-action"
+                  aria-label={`Rename ${entry.name}`}
+                  title="Rename"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRequestRename(entry);
+                  }}
+                >
+                  ✎
+                </button>
+                <button
+                  type="button"
+                  className="wb-row-action is-danger"
+                  aria-label={`Delete ${entry.name}`}
+                  title="Delete"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRequestDelete(entry);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            {isDir && isOpen && (
+              <>
+                {isLoading && (
+                  <p className="wb-tree-note" style={{ paddingLeft: padLeft + 18 }}>
+                    Loading…
+                  </p>
+                )}
+                {!isLoading && (childrenMap[entry.path] || []).length === 0 && (
+                  <p className="wb-tree-note" style={{ paddingLeft: padLeft + 18 }}>
+                    (empty)
+                  </p>
+                )}
+                {!isLoading && (childrenMap[entry.path] || []).length > 0 && (
+                  <TreeBranch
+                    entries={childrenMap[entry.path]}
+                    depth={depth + 1}
+                    expanded={expanded}
+                    childrenMap={childrenMap}
+                    loadingDirs={loadingDirs}
+                    selectedPath={selectedPath}
+                    onToggleDir={onToggleDir}
+                    onSelectFile={onSelectFile}
+                    onRequestRename={onRequestRename}
+                    onRequestDelete={onRequestDelete}
+                  />
+                )}
+              </>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
-export default function FileExplorer({ onClose }) {
-  const [files, setFiles] = useState([]);
-  const [loading, setLoading] = useState(true);
+export default function FileExplorer({
+  workspace,
+  selectedPath,
+  onSelectFile,
+  onCloseWorkspace,
+  onOpenDifferent,
+  onRequestCreate,
+  onRequestRename,
+  onRequestDelete,
+  refreshKey = 0,
+}) {
+  const [rootEntries, setRootEntries] = useState([]);
+  const [childrenMap, setChildrenMap] = useState({});
+  const [expanded, setExpanded] = useState({});
+  const [loadingDirs, setLoadingDirs] = useState({});
+  const [loadingRoot, setLoadingRoot] = useState(false);
   const [error, setError] = useState("");
-  const [collapsedFolders, setCollapsedFolders] = useState({});
 
-  const [viewerOpen, setViewerOpen] = useState(false);
-  const [selectedPath, setSelectedPath] = useState("");
-  const [fileContent, setFileContent] = useState("");
-  const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState("");
-
-  const loadFiles = useCallback(async () => {
-    setLoading(true);
+  const loadRoot = useCallback(async () => {
+    if (!workspace) {
+      setRootEntries([]);
+      setChildrenMap({});
+      setExpanded({});
+      setError("");
+      return;
+    }
+    setLoadingRoot(true);
     setError("");
     try {
-      const items = await listFiles();
-      setFiles(items);
+      const items = await getFileTree("");
+      setRootEntries(items);
+      setChildrenMap({});
+      setExpanded({});
     } catch (caughtError) {
       setError(
         caughtError instanceof Error
           ? caughtError.message
-          : "Could not load workspace files.",
+          : "Could not load folder contents.",
       );
     } finally {
-      setLoading(false);
+      setLoadingRoot(false);
     }
-  }, []);
+  }, [workspace]);
 
   useEffect(() => {
-    loadFiles();
-  }, [loadFiles]);
+    loadRoot();
+  }, [loadRoot, refreshKey]);
 
-  useEffect(() => {
-    if (!viewerOpen) return;
-    function onKeyDown(event) {
-      if (event.key === "Escape") {
-        setViewerOpen(false);
-      }
+  async function handleToggleDir(dirPath) {
+    const nextOpen = !expanded[dirPath];
+    setExpanded((prev) => ({ ...prev, [dirPath]: nextOpen }));
+    if (!nextOpen || Object.prototype.hasOwnProperty.call(childrenMap, dirPath)) {
+      return;
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewerOpen]);
 
-  const grouped = useMemo(() => groupFilesByFolder(files), [files]);
-
-  async function handleSelectFile(path) {
-    setSelectedPath(path);
-    setViewerOpen(true);
-    setFileLoading(true);
-    setFileError("");
-    setFileContent("");
+    setLoadingDirs((prev) => ({ ...prev, [dirPath]: true }));
+    setError("");
     try {
-      const data = await getFileContent(path);
-      setFileContent(typeof data.content === "string" ? data.content : "");
+      const items = await getFileTree(dirPath);
+      setChildrenMap((prev) => ({ ...prev, [dirPath]: items }));
     } catch (caughtError) {
-      setFileError(
+      setError(
         caughtError instanceof Error
           ? caughtError.message
-          : "Could not load file contents.",
+          : "Could not load subfolder.",
       );
+      setExpanded((prev) => ({ ...prev, [dirPath]: false }));
     } finally {
-      setFileLoading(false);
+      setLoadingDirs((prev) => ({ ...prev, [dirPath]: false }));
     }
   }
 
-  function toggleFolder(folder) {
-    setCollapsedFolders((prev) => ({ ...prev, [folder]: !prev[folder] }));
-  }
-
-  const lineCount =
-    fileContent === "" ? 0 : fileContent.split(/\r?\n/).length;
-
   return (
-    <>
-      <aside
-        id="file-explorer-sidebar"
-        aria-label="Workspace file explorer"
-        className="file-explorer"
-      >
-        <div className="file-explorer-header">
-          <div>
-            <p className="panel-eyebrow">Workspace</p>
-            <h2 className="file-explorer-title">File Explorer</h2>
-          </div>
-          <div className="file-explorer-actions">
+    <aside className="wb-sidebar" aria-label="Workspace file explorer">
+      <div className="wb-sidebar-header">
+        <div className="wb-sidebar-heading">
+          <p className="panel-eyebrow">Explorer</p>
+          <h2
+            className="wb-sidebar-title"
+            title={workspace ? workspace.path : "No folder open"}
+          >
+            {workspace ? workspace.name : "No folder open"}
+          </h2>
+        </div>
+        {workspace && (
+          <div className="wb-sidebar-actions">
             <button
               type="button"
               className="icon-button"
-              onClick={loadFiles}
-              disabled={loading}
-              aria-label="Refresh file list"
-              title="Refresh file list"
+              onClick={() => onRequestCreate("file")}
+              aria-label="New file"
+              title="New file"
+            >
+              +F
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => onRequestCreate("dir")}
+              aria-label="New folder"
+              title="New folder"
+            >
+              +D
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={loadRoot}
+              disabled={loadingRoot}
+              aria-label="Refresh file tree"
+              title="Refresh file tree"
             >
               ↻
             </button>
             <button
               type="button"
               className="icon-button"
-              onClick={onClose}
-              aria-label="Collapse file explorer"
-              title="Collapse file explorer"
+              onClick={onCloseWorkspace}
+              aria-label="Close folder"
+              title="Close folder"
             >
               ×
             </button>
           </div>
-        </div>
+        )}
+      </div>
 
-        <div className="file-explorer-body">
-          {loading && (
-            <p role="status" className="explorer-status">
-              Loading workspace files...
+      <div className="wb-sidebar-body">
+        {!workspace && (
+          <div className="wb-sidebar-empty">
+            <p className="placeholder-text">
+              Open a folder from the Welcome screen to browse its files.
             </p>
-          )}
-
-          {!loading && error && (
-            <div role="alert" className="explorer-error">
-              <p className="placeholder-text">{error}</p>
-              <button
-                type="button"
-                className="explorer-retry"
-                onClick={loadFiles}
-              >
-                Retry
-              </button>
-            </div>
-          )}
-
-          {!loading && !error && files.length === 0 && (
-            <div className="placeholder-card is-compact">
-              <p className="placeholder-title">No workspace files</p>
-              <p className="placeholder-text">
-                The workspace folder is currently empty.
-              </p>
-            </div>
-          )}
-
-          {!loading && !error && files.length > 0 && (
-            <nav aria-label="Project files" className="file-tree">
-              {grouped.folders.map(([folder, entries]) => {
-                const isCollapsed = Boolean(collapsedFolders[folder]);
-                return (
-                  <div key={folder} className="file-folder">
-                    <button
-                      type="button"
-                      className="folder-toggle"
-                      aria-expanded={!isCollapsed}
-                      onClick={() => toggleFolder(folder)}
-                    >
-                      <span aria-hidden="true" className="folder-caret">
-                        {isCollapsed ? "▸" : "▾"}
-                      </span>
-                      <span className="folder-name">{folder}/</span>
-                      <span className="folder-count">{entries.length}</span>
-                    </button>
-                    {!isCollapsed && (
-                      <ul className="file-list is-nested">
-                        {entries.map((file) => (
-                          <li key={file.path}>
-                            <button
-                              type="button"
-                              className={`file-item${
-                                viewerOpen && selectedPath === file.path
-                                  ? " is-selected"
-                                  : ""
-                              }`}
-                              title={file.path}
-                              onClick={() => handleSelectFile(file.path)}
-                            >
-                              {file.name}
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                );
-              })}
-
-              {grouped.rootFiles.length > 0 && (
-                <ul className="file-list">
-                  {grouped.rootFiles.map((file) => (
-                    <li key={file.path}>
-                      <button
-                        type="button"
-                        className={`file-item${
-                          viewerOpen && selectedPath === file.path
-                            ? " is-selected"
-                            : ""
-                        }`}
-                        title={file.path}
-                        onClick={() => handleSelectFile(file.path)}
-                      >
-                        {file.name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </nav>
-          )}
-        </div>
-      </aside>
-
-      {viewerOpen && (
-        <div
-          className="file-viewer-backdrop"
-          role="presentation"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              setViewerOpen(false);
-            }
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`File preview: ${selectedPath}`}
-            className="file-viewer-modal"
-          >
-            <header className="file-viewer-header">
-              <div className="file-viewer-meta">
-                <p className="panel-eyebrow">Read-only preview</p>
-                <code className="file-viewer-path">{selectedPath}</code>
-                {!fileLoading && !fileError && (
-                  <span className="file-viewer-lines">
-                    {lineCount} {lineCount === 1 ? "line" : "lines"}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setViewerOpen(false)}
-                aria-label="Close file viewer"
-                title="Close file viewer"
-              >
-                ×
-              </button>
-            </header>
-
-            <div className="file-viewer-body">
-              {fileLoading && (
-                <p role="status" className="explorer-status">
-                  Loading file contents...
-                </p>
-              )}
-              {!fileLoading && fileError && (
-                <div role="alert" className="explorer-error">
-                  <p className="placeholder-text">{fileError}</p>
-                </div>
-              )}
-              {!fileLoading && !fileError && (
-                <pre className="file-viewer-code">
-                  <code>{fileContent || "(empty file)"}</code>
-                </pre>
-              )}
-            </div>
+            <button
+              type="button"
+              className="wb-secondary-btn"
+              onClick={onOpenDifferent}
+            >
+              Open Folder
+            </button>
           </div>
-        </div>
-      )}
-    </>
+        )}
+
+        {workspace && loadingRoot && (
+          <p role="status" className="explorer-status">
+            Loading files…
+          </p>
+        )}
+
+        {workspace && !loadingRoot && error && (
+          <div role="alert" className="explorer-error">
+            <p className="placeholder-text">{error}</p>
+            <button type="button" className="explorer-retry" onClick={loadRoot}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {workspace && !loadingRoot && !error && rootEntries.length === 0 && (
+          <p className="explorer-status">Folder is empty (or contains only ignored files).</p>
+        )}
+
+        {workspace && !loadingRoot && !error && rootEntries.length > 0 && (
+          <TreeBranch
+            entries={rootEntries}
+            depth={0}
+            expanded={expanded}
+            childrenMap={childrenMap}
+            loadingDirs={loadingDirs}
+            selectedPath={selectedPath}
+            onToggleDir={handleToggleDir}
+            onSelectFile={onSelectFile}
+            onRequestRename={onRequestRename}
+            onRequestDelete={onRequestDelete}
+          />
+        )}
+      </div>
+    </aside>
   );
 }

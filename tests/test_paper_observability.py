@@ -131,6 +131,8 @@ def test_task_runs_migration_and_observability_round_trip(tmp_path, monkeypatch)
         return llm.LLMResponse(text="Acknowledged.")
 
     monkeypatch.setattr(llm, "chat", fake_chat)
+    import workspace as ws
+    ws.manager.open(str(config.WORKSPACE_DIR))
 
     with TestClient(main.app) as client:
         exec_resp = client.post(
